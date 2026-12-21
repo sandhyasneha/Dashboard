@@ -6,6 +6,9 @@ import { PEAK_MONTHS, centralMonth } from "@/lib/schedule";
 import { fill, renderHtml, renderText, unsubscribeToken } from "@/lib/template";
 import { postalAddress, audienceOf } from "@/lib/brand";
 import { recordRun, type Problem } from "@/lib/senderMonitor";
+import { pickStep, daysUntilNext, renewalStep, renewalNextSend } from "@/lib/sequence";
+import { centralYear } from "@/lib/schedule";
+import { loadReminderConfig } from "@/lib/reminders";
 
 export const maxDuration = 300;
 export const dynamic = "force-dynamic";
@@ -100,6 +103,9 @@ async function run(): Promise<{ body: Record<string, unknown>; result: string; s
   if (budget === 0) return skip(remainingMonth <= 0 ? `Monthly limit of ${settings?.monthly_cap} reached (Settings). Sending resumes on the 1st.` : `Today's overall limit of ${dailyCap} reached (Settings). Sending continues tomorrow.`);
 
   const { data: campaigns } = await sb.from("campaigns").select("*").eq("status", "running");
+  // Automatic emails (reminders and the yearly renewal): the owner gets a copy of each one (Customers, Automatic reminders).
+  const copyTo = loadReminderConfig(settings?.reminders).copy_to;
+  const nowC = new Date(); const monthC = centralMonth(nowC), yearC = centralYear(nowC);
   const report: Record<string, number> = {};
   const notes: string[] = [];
   let runFailed = false, failure = "";
@@ -126,20 +132,24 @@ async function run(): Promise<{ body: Record<string, unknown>; result: string; s
 
     const { data: steps } = await sb.from("campaign_steps").select("*").eq("campaign_id", c.id).order("position");
     if (!steps?.length) continue;
-    const lastPos = steps[steps.length - 1].position;
 
+    const annual = c.auto_source === "renewal:annual";
+    // The yearly renewal stops when its tax year is over (30 June of the next year); the next season has its own campaign.
+    if (annual && c.target_tax_year && nowC >= new Date(Date.UTC(c.target_tax_year + 1, 6, 1, 5))) {
+      await sb.from("enrollments").update({ status: "completed" }).eq("campaign_id", c.id).eq("status", "active");
+      await sb.from("campaigns").update({ status: "completed" }).eq("id", c.id); continue;
+    }
     const { data: due } = await sb.from("enrollments")
-      .select("id, current_position, lead:leads(id,email,company_name,state,power_units,fleet_type,phone,is_customer,status)")
+      .select("*, lead:leads(id,email,company_name,state,power_units,fleet_type,phone,is_customer,status)")
       .eq("campaign_id", c.id).eq("status", "active").lte("next_send_at", new Date().toISOString())
       .order("next_send_at").limit(take);
 
     let sentHere = 0;
     for (let i = 0; i < (due?.length ?? 0); i += 100) {
       const chunk = due!.slice(i, i + 100);
-      const outbound: { enrollmentId: string; leadId: string; pos: number; email: OutboundEmail }[] = [];
+      const outbound: { enrollmentId: string; leadId: string; pos: number; sends: number; hasSends: boolean; email: OutboundEmail }[] = [];
       for (const e of chunk) {
         const lead: any = e.lead;
-        const nextPos = e.current_position + 1;
         // Exit if bounced/unsubscribed/complained, or (prospect campaigns) the lead became a customer.
         if (!lead || ["bounced", "unsubscribed", "complained", "replied"].includes(lead.status)) {
           await sb.from("enrollments").update({ status: "exited_unsub" }).eq("id", e.id); continue;
@@ -162,17 +172,20 @@ async function run(): Promise<{ body: Record<string, unknown>; result: string; s
           const { count: filedNow } = await sb.from("ttp_filings").select("filing_id", { count: "exact", head: true }).not("paid_at", "is", null).eq("tax_year", c.target_tax_year).eq("email", String(lead.email).toLowerCase());
           if ((filedNow ?? 0) > 0) { await sb.from("enrollments").update({ status: "exited_customer" }).eq("id", e.id); continue; }
         }
-        const step = steps.find((s) => s.position === nextPos);
-        if (!step) { await sb.from("enrollments").update({ status: "completed" }).eq("id", e.id); continue; }
+        // Which email now: in order, a step may repeat (weekly, monthly); the yearly renewal follows the calendar.
+        const pick = annual ? { position: renewalStep(monthC, e.current_position), sends: e.current_position === renewalStep(monthC, e.current_position) ? (e.step_sends ?? 0) + 1 : 1 }
+          : pickStep(steps, e.current_position, e.step_sends ?? 0);
+        const step = pick ? steps.find((s) => s.position === pick.position) : null;
+        if (!pick || !step) { await sb.from("enrollments").update({ status: "completed" }).eq("id", e.id); continue; }
         const unsub = `${app}/api/u/${unsubscribeToken(lead.email)}`;
         const vars = { ...lead, company: lead.company_name };   // {{company}} reads "company"; the leads table calls it company_name
         const bodyMd = fill(step.body_md, vars);
         outbound.push({
-          enrollmentId: e.id, leadId: lead.id, pos: nextPos,
+          enrollmentId: e.id, leadId: lead.id, pos: pick.position, sends: pick.sends, hasSends: "step_sends" in e,
           email: {
             to: lead.email, subject: fill(step.subject, vars),
             html: renderHtml(bodyMd, unsub, audienceOf(c.kind)), text: renderText(bodyMd, unsub, audienceOf(c.kind)), unsubscribeUrl: unsub,
-            tags: [{ name: "campaign", value: c.id }, { name: "step", value: String(nextPos) }],
+            tags: [{ name: "campaign", value: c.id }, { name: "step", value: String(pick.position) }],
           },
         });
       }
@@ -191,14 +204,27 @@ async function run(): Promise<{ body: Record<string, unknown>; result: string; s
       }
       for (const [k, o] of outbound.entries()) {
         if (!ids[k]) continue;
-        const next = steps.find((s) => s.position === o.pos + 1);
-        const isLast = o.pos >= lastPos || !next;
+        const gap = annual ? null : daysUntilNext(steps, o.pos, o.sends);
+        const nextAt = annual ? renewalNextSend(new Date(), monthC, yearC) : gap === null ? null : new Date(Date.now() + gap * 86400000);
         await sb.from("enrollments").update({
           current_position: o.pos,
-          status: isLast ? "completed" : "active",
-          next_send_at: isLast ? null : new Date(Date.now() + next!.delay_days * 86400000).toISOString(),
+          ...(o.hasSends ? { step_sends: o.sends } : {}),        // the column comes with patch-020.sql
+          status: nextAt ? "active" : "completed",
+          next_send_at: nextAt ? nextAt.toISOString() : null,
         }).eq("id", o.enrollmentId);
         sentHere++;
+      }
+      // The owner's copy of each automatic email: a separate email (so the customer's opens and clicks stay accurate),
+      // marked as a copy, with the customer's unsubscribe link removed so it cannot be clicked by mistake.
+      if (copyTo && (c.kind === "reminder" || annual) && accepted.length) {
+        const copies: OutboundEmail[] = accepted.map(({ o }) => ({
+          to: copyTo, subject: `[Copy] ${o.email.subject} (sent to ${o.email.to})`,
+          html: `<div style="font-family:Arial,sans-serif;font-size:13px;background:#f3f4f6;padding:10px 14px;border-radius:6px;margin:0 0 12px">Copy of the automatic email sent to <b>${o.email.to}</b> by "${c.name}". The unsubscribe link is disabled in this copy.</div>` + o.email.html.split(o.email.unsubscribeUrl).join(`${app}/campaigns/${c.id}`),
+          text: `Copy of the automatic email sent to ${o.email.to} by "${c.name}".\n\n` + o.email.text.split(o.email.unsubscribeUrl).join(`${app}/campaigns/${c.id}`),
+          unsubscribeUrl: "", tags: [{ name: "kind", value: "owner_copy" }],
+        }));
+        const r = await sendBatchStrict(copies);
+        if (r.error) await sb.from("email_events").insert({ type: "dispatch.copy_failed", payload: { campaign: c.id, error: r.error } });
       }
       if (runFailed) break;
       await new Promise((r) => setTimeout(r, 600)); // stay well under Resend's requests-per-second limit
@@ -206,8 +232,8 @@ async function run(): Promise<{ body: Record<string, unknown>; result: string; s
     budget -= sentHere; report[c.name] = sentHere;
 
     const { count: stillActive } = await sb.from("enrollments").select("id", { count: "exact", head: true }).eq("campaign_id", c.id).eq("status", "active");
-    // Reminder campaigns stay open: the daily job keeps adding new people to them.
-    if ((stillActive ?? 0) === 0 && c.kind !== "reminder") await sb.from("campaigns").update({ status: "completed" }).eq("id", c.id);
+    // Reminder campaigns and the yearly renewal stay open: the daily job keeps adding new people to them.
+    if ((stillActive ?? 0) === 0 && c.kind !== "reminder" && !annual) await sb.from("campaigns").update({ status: "completed" }).eq("id", c.id);
     if (runFailed || budget <= 0) break;
   }
   const total = Object.values(report).reduce((a, b) => a + b, 0);

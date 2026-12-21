@@ -358,35 +358,33 @@ export const KB: KbArticle[] = [
     ],
   },
   {
-    slug: "reminders", group: "Campaigns", title: "Automatic reminders: registered, or started but not paid",
-    summary: "Two reminder emails for people who signed up or started a return but did not finish.",
+    slug: "reminders", group: "Campaigns", title: "Automatic reminders: registered, not paid, and renewals",
+    summary: "Always-on reminders until people act or unsubscribe, a yearly renewal for paying customers, and a copy of every email to you.",
     sections: [
       { heading: "Who gets them", steps: [
-        "Registered, no return started: signed up 1 to 60 days ago and has not started a return. They leave as soon as they start one.",
-        "Started a return, not paid: has a draft return in the current tax year, started 1 to 60 days ago, with nothing paid. They leave as soon as they pay.",
-        "Each person gets at most two emails per reminder: the first the day after they qualify, the second a few days later (3 by default).",
-        "Unsubscribed, bounced and complained addresses are never included.",
+        "Registered, no return started: signed up 1 to 60 days ago and has not started a return. Reminded until they start one or unsubscribe.",
+        "Started a return, not paid: has a draft return in the current tax year, started 1 to 60 days ago, with nothing paid. Reminded until they pay or unsubscribe.",
+        "Paid customers (from May 2027): paid in the last tax year and has not filed the new one. Reminded until they file the new tax year or unsubscribe.",
+        "Unsubscribed, bounced, complained and likely-bot addresses are never included.",
       ] },
-      { heading: "When an email actually goes out", text: "Only when all three are true:", steps: [
-        "Hold all sending is released (Settings). While it is on, nothing is sent at all.",
-        "The reminder campaign is Running: you pressed Start now on it once. A draft never sends.",
-        "It is a weekday between 9 AM and 5 PM Central, within the daily limits.",
-      ], note: "Adding people happens automatically every day, even during the hold. They simply wait in the queue until the gates above are open." },
-      { heading: "Step by step, from now to automatic", steps: [
-        "Switch it on: Dashboard, then Customers, then Automatic reminders. Tick Add new people every day, choose Emails per day, and press Save and add today's people now.",
-        "Every day after the sync, new people are added to the two reminder campaigns by themselves. Nothing is emailed yet.",
-        "Review: Marketing opens each reminder campaign in Campaigns (or from the links on the panel) and reads the two emails. Send yourself a test from the campaign page. To change the wording, use Edit the emails on the panel and press Save settings.",
-        "Approve: press Start now on each reminder campaign. Still nothing is sent while the hold is on.",
-        "When Marketing confirms: Settings, then Release the hold.",
-        "From then on it is fully automatic: new people are added daily, emailed on the next weekday during sending hours, and the second email follows a few days later. Anyone who starts or pays leaves by themselves. Nobody has to press anything again.",
+      { heading: "When each email goes", steps: [
+        "Registered and started-not-paid: the first email the day after they qualify, the second 3 days later, then a weekly reminder 4 times (every 7 days), then a monthly reminder every 30 days for as long as they have not acted.",
+        "Paid customers: a pre-file email in May; from 1 June a renewal reminder every 14 days until 31 August; from September a past-the-deadline reminder every 30 days, until 30 June of the next year.",
+        "Only on weekdays, 9 AM to 5 PM Central, within the daily limits, and never while Hold all sending is on.",
       ] },
-      { heading: "How it runs", steps: [
-        "Every day after the morning sync, the people who qualify that day are added to the reminder campaigns.",
-        "The campaigns stay open (they never complete by themselves), and send within the usual weekday hours and limits.",
-        "Started, not paid has one campaign per tax year, so a customer can be reminded again next season.",
-        "To stop: untick Add new people every day and save, and press Pause on the campaigns. Editing the emails updates them for everyone still waiting.",
+      { heading: "It runs by itself", steps: [
+        "Every day after the morning sync, new people are added. The reminder campaigns are created and started by themselves: nothing waits as a draft.",
+        "If a reminder campaign is paused (by you, or by the bounce brake), the Customers panel shows it in red, and the daily run says so. Open it and press Resume.",
+        "The monthly renewals on the Retention page are not used while the yearly renewal is switched on, so nobody is emailed twice.",
+        "To change the wording: Customers, Automatic reminders, Edit the emails, then Save settings. It applies to everyone already in the reminders.",
       ] },
-      { heading: "Good to know", text: "Needs `patch-013.sql` in Supabase." },
+      { heading: "Your copy of every email", steps: [
+        "Every automatic email (reminders and renewals) is also sent to the copy address on the panel (chan2006@gmail.com to start with). The subject starts with [Copy] and says who it went to. Its unsubscribe link is disabled, so clicking it does nothing to the customer.",
+        "The copy is a separate email, so the customer's opens and clicks stay accurate.",
+        "The daily report also lists every automatic email of the last 24 hours: who, which email, and whether it was delivered, opened, clicked or bounced.",
+        "To stop the copies, empty the copy address and press Save settings.",
+      ] },
+      { heading: "Good to know", text: "Needs `patch-013.sql` and `patch-020.sql` in Supabase. Copies count towards the Resend plan's monthly email allowance." },
     ],
   },
   {
@@ -529,7 +527,7 @@ Set-ScheduledTask -TaskName "TruckTaxPro Sync" -Action $a` },
 git commit -m "Describe the change"
 git push` },
       { heading: "Good to know", steps: [
-        "SQL files so far, in order: `patch-002` (audiences and counts), `003` (scheduling), `004` (daily limits), `005` (test email tracking), `006` (paid returns), `007` (payments and revenue), `008` (retention and monthly renewals), `009` (vehicle counts), `010` (End and Discard release contacts), `011` (Customers list and the richer import), `012` (sync alerts), `013` (Hold all sending and automatic reminders), `014` (skip contacts already emailed), `015` (your own templates), `016` (lists as labels: email exactly one imported file), `017` (sender monitoring and the daily report), `018` (bounce brake: automatic pause on high bounces or spam reports; imports keep company, state, trucks and DOT), `019` (bot sign-ups held back automatically). Each is safe to run again. Never run `schema.sql`: it is the master copy only.",
+        "SQL files so far, in order: `patch-002` (audiences and counts), `003` (scheduling), `004` (daily limits), `005` (test email tracking), `006` (paid returns), `007` (payments and revenue), `008` (retention and monthly renewals), `009` (vehicle counts), `010` (End and Discard release contacts), `011` (Customers list and the richer import), `012` (sync alerts), `013` (Hold all sending and automatic reminders), `014` (skip contacts already emailed), `015` (your own templates), `016` (lists as labels: email exactly one imported file), `017` (sender monitoring and the daily report), `018` (bounce brake: automatic pause on high bounces or spam reports; imports keep company, state, trucks and DOT), `019` (bot sign-ups held back automatically), `020` (always-on reminders until people act, the yearly renewal for paid customers, and copies to the owner). Each is safe to run again. Never run `schema.sql`: it is the master copy only.",
         "The sync scripts live on the server in `C:\\trucktaxpro-sync`, not in Vercel. Updating them means copying files there.",
       ] },
     ],

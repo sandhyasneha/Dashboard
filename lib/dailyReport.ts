@@ -52,6 +52,22 @@ export async function buildDailyReport(now = new Date()) {
     const state = c.status === "scheduled" ? `scheduled for ${when(c.scheduled_at)}` : c.status;
     lines.push(`- ${c.name} (${state}, ${c.daily_cap}/day): ${m.sent} sent in 24h, ${m.delivered} delivered, ${m.bounced} bounced; ${left ?? 0} still to email.`);
   }
+  // Every automatic email (reminders and the yearly renewal) sent in the last 24 hours: who, which email, what happened.
+  const { data: autoCamps } = await sb.from("campaigns").select("id, name").or("kind.eq.reminder,auto_source.eq.renewal:annual");
+  const autoIds = (autoCamps ?? []).map((c) => c.id);
+  if (autoIds.length) {
+    const { data: autoMsgs } = await sb.from("messages").select("campaign_id, subject, delivered_at, opened_at, clicked_at, bounced_at, lead:leads(email)")
+      .in("campaign_id", autoIds).gte("sent_at", since).order("sent_at").limit(301);
+    const nameOf = new Map((autoCamps ?? []).map((c) => [c.id, c.name]));
+    const rows = autoMsgs ?? [];
+    lines.push("", `Automatic emails to customers (last 24 hours): ${rows.length > 300 ? "more than 300" : rows.length}`);
+    if (!rows.length) lines.push("- None.");
+    for (const m of rows.slice(0, 300) as any[]) {
+      const state = m.bounced_at ? "BOUNCED" : m.clicked_at ? "clicked" : m.opened_at ? "opened" : m.delivered_at ? "delivered" : "sent";
+      lines.push(`- ${m.lead?.email ?? "?"}: ${m.subject} (${String(nameOf.get(m.campaign_id) ?? "").replace(/^(Reminder|Renewal) · /, "")}) - ${state}`);
+    }
+  }
+
   lines.push("", "Customers (last 24 hours)", `- ${users.count ?? 0} new registrations, ${paid.count ?? 0} paid returns.`);
   if (!bots.error && (bots.count ?? 0) > 0) lines.push(`- ${bots.count} likely bot sign-up${bots.count === 1 ? "" : "s"} held back (not counted, never emailed). Customers page, Held back as likely bots, if you want to check them.`);
   lines.push("", `Dashboard: ${app()}`);

@@ -16,7 +16,7 @@ function toPayload(emails: OutboundEmail[]) {
   return emails.map((e) => ({
     from, to: [e.to], subject: e.subject, html: e.html, text: e.text,
     replyTo,                       // the Resend SDK reads replyTo (camelCase); a reply_to key here was silently ignored
-    headers: { "List-Unsubscribe": `<${e.unsubscribeUrl}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" },
+    headers: e.unsubscribeUrl ? { "List-Unsubscribe": `<${e.unsubscribeUrl}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" } : undefined,
     tags: e.tags,
   }));
 }

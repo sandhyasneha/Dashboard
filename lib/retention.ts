@@ -71,6 +71,9 @@ export async function runMonthlyRetention(opts: { force?: boolean; now?: Date } 
 
   if (!opts.force) {
     if (!cfg.enabled) return { ok: true as const, skipped: "Monthly renewals are switched off." };
+    // The yearly renewal (Customers, Automatic reminders) now reminds every paid customer; this monthly one would email them twice.
+    const { data: st } = await sb.from("settings").select("reminders").eq("id", 1).maybeSingle();
+    if ((st as any)?.reminders?.renewal_enabled === true) return { ok: true as const, skipped: "Not used: the yearly renewal under Customers, Automatic reminders now reminds paid customers." };
     if (centralDay(now) < cfg.send_day) return { ok: true as const, skipped: `Waiting for day ${cfg.send_day} of the month.` };
   }
   if (cfg.last_run_month === ym) return { ok: true as const, skipped: `Already handled for ${plan.monthName} ${plan.year}. Look for it under Ready to review, or in Campaigns.` };

@@ -6,7 +6,7 @@ import { ReminderPanel } from "@/components/ReminderPanel";
 import { BotSignups, type HeldBot } from "@/components/BotSignups";
 import { supabaseAdmin } from "@/lib/supabase-server";
 import { activeTaxYear } from "@/lib/dash";
-import { loadReminderConfig, openReminderCampaign } from "@/lib/reminders";
+import { loadReminderConfig, openReminderCampaign, renewalTarget } from "@/lib/reminders";
 import { customerPage, customerSummary, filterParams, readFilters } from "@/lib/customers";
 import { MONTH_SHORT, SEASON, SOURCES, STATUSES, monthsText, tyText } from "@/lib/customerFields";
 import { n, when } from "@/lib/format";
@@ -26,8 +26,11 @@ export default async function CustomerList({ searchParams }: { searchParams: Rec
     sb.from("settings").select("*").eq("id", 1).maybeSingle(),
     openReminderCampaign("registered", ty), openReminderCampaign("unpaid", ty),
   ]);
+  const rCfg = loadReminderConfig((settings.data as any)?.reminders);
+  const rTarget = renewalTarget(rCfg);
+  const campRenew = rTarget === null ? null : await openReminderCampaign("renewal", rTarget);
   const waiting = async (id?: string) => id ? ((await sb.from("enrollments").select("id", { count: "exact", head: true }).eq("campaign_id", id).eq("status", "active")).count ?? 0) : 0;
-  const [waitReg, waitUnpaid] = await Promise.all([waiting(campReg?.id), waiting(campUnpaid?.id)]);
+  const [waitReg, waitUnpaid, waitRenew] = await Promise.all([waiting(campReg?.id), waiting(campUnpaid?.id), waiting(campRenew?.id)]);
   // Likely-bot sign-ups held back (patch-019.sql). Without the patch the queries fail and the panel is not shown.
   const weekAgo = new Date(Date.now() - 7 * 86400000).toISOString();
   const [bots, botWeek] = await Promise.all([
@@ -109,7 +112,7 @@ export default async function CustomerList({ searchParams }: { searchParams: Rec
 
       {!bots.error && <BotSignups rows={(bots.data ?? []) as HeldBot[]} total={bots.count ?? 0} week={botWeek.count ?? 0} />}
 
-      <ReminderPanel initial={loadReminderConfig(st?.reminders)} campaigns={{ registered: campReg, unpaid: campUnpaid }} waiting={{ registered: waitReg, unpaid: waitUnpaid }}
+      <ReminderPanel initial={rCfg} campaigns={{ registered: campReg, unpaid: campUnpaid, renewal: campRenew }} waiting={{ registered: waitReg, unpaid: waitUnpaid, renewal: waitRenew }}
         lastResult={st?.reminders_last_result ?? null} hold={st?.hold_all !== false} missing={remindersMissing} />
 
       <RetentionImport />

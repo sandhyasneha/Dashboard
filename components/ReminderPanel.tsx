@@ -4,14 +4,23 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 
 type Step = { subject: string; body_md: string; delay_days: number };
-type Group = "registered" | "unpaid";
-type Cfg = { enabled: boolean; daily_cap: number; steps: Record<Group, Step[]> };
-type Camp = { id: string; name: string; status: string } | null;
+type Group = "registered" | "unpaid" | "renewal";
+type Cfg = { enabled: boolean; daily_cap: number; copy_to: string; renewal_enabled: boolean; renewal_start_tax_year: number; steps: Record<Group, Step[]> };
+type Camp = { id: string; name: string; status: string; paused_reason?: string | null } | null;
+const GROUPS: Group[] = ["registered", "unpaid", "renewal"];
 const TITLES: Record<Group, { title: string; who: string }> = {
-  registered: { title: "Registered, no return started", who: "Signed up 1 to 60 days ago and has not started a return. Leaves as soon as they start one." },
-  unpaid: { title: "Started a return, not paid", who: "Has a draft return this tax year, started 1 to 60 days ago, and nothing paid. Leaves as soon as they pay." },
+  registered: { title: "Registered, no return started", who: "Signed up 1 to 60 days ago and has not started a return. Reminded until they start one or unsubscribe." },
+  unpaid: { title: "Started a return, not paid", who: "Has a draft return this tax year, started 1 to 60 days ago, and nothing paid. Reminded until they pay or unsubscribe." },
+  renewal: { title: "Paid customers: next season's renewal", who: "Paid last tax year and has not filed the new one. A pre-file email in May, then reminders until they file or unsubscribe." },
 };
-const STATUS_WORDS: Record<string, string> = { draft: "Draft: open it, send yourself a test, then press Start now", running: "Running", paused: "Paused", scheduled: "Scheduled" };
+// Matches lib/reminders.ts: when each email goes.
+const LABELS: Record<Group, string[]> = {
+  registered: ["1. The day after they qualify", "2. Second reminder", "3. Weekly reminder (sent 4 times)", "4. Monthly reminder (until they act or unsubscribe)"],
+  unpaid: ["1. The day after they qualify", "2. Second reminder", "3. Weekly reminder (sent 4 times)", "4. Monthly reminder (until they pay or unsubscribe)"],
+  renewal: ["1. Pre-file email (sent in May)", "2. Renewal reminder, June to August (every 14 days)", "3. After the 31 August deadline (every 30 days, September to April)"],
+};
+const GAP: Record<number, string> = { 1: "days after the first", 2: "days apart", 3: "days apart" };
+const STATUS_WORDS: Record<string, string> = { draft: "Starting", running: "Running", paused: "PAUSED: open it and press Resume", scheduled: "Scheduled" };
 
 export function ReminderPanel({ initial, campaigns, waiting, lastResult, hold, missing }: {
   initial: Cfg; campaigns: Record<Group, Camp>; waiting: Record<Group, number>; lastResult: string | null; hold: boolean; missing?: boolean;
@@ -32,42 +41,51 @@ export function ReminderPanel({ initial, campaigns, waiting, lastResult, hold, m
   return (
     <section id="reminders" className="panel p-5 mb-6">
       <h2 className="font-semibold mb-1">Automatic reminders</h2>
-      <p className="text-sm text-muted mb-4">Every day after the morning sync, people who registered but never started a return, and people who started one but never paid, are added to two reminder campaigns. Each person gets at most two emails, and leaves as soon as they act. Unsubscribed and bounced addresses are skipped.</p>
-      {missing && <p className="text-sm bg-amberSoft rounded-md p-3 mb-4">Run <code>supabase/patch-013.sql</code> in Supabase before using this.</p>}
+      <p className="text-sm text-muted mb-4">Every day after the morning sync, new people are added by themselves: anyone who registered but has not started a return, anyone who started one but has not paid, and (from May {cfg.renewal_start_tax_year}) last season&rsquo;s paying customers who have not filed the new tax year. They are reminded until they act or unsubscribe. Unsubscribed, bounced and likely-bot addresses are always skipped.</p>
+      {missing && <p className="text-sm bg-amberSoft rounded-md p-3 mb-4">Run <code>supabase/patch-013.sql</code> and <code>patch-020.sql</code> in Supabase before using this.</p>}
       {hold && <p className="text-sm bg-amberSoft rounded-md p-3 mb-4"><strong>Sending is on hold</strong> (Settings). People are still added, but no reminder is emailed until the hold is released.</p>}
 
-      <div className="grid grid-cols-2 gap-5 mb-5">
+      <div className="grid md:grid-cols-3 gap-5 mb-5">
         <div>
           <div className="label">Status</div>
-          <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={cfg.enabled} onChange={(e) => setCfg({ ...cfg, enabled: e.target.checked })} /> Add new people every day</label>
-          <p className="text-xs text-muted mt-1">A new reminder campaign starts as a draft. It sends only after you press Start now on it, and only while sending is not on hold.</p>
+          <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={cfg.enabled} onChange={(e) => setCfg({ ...cfg, enabled: e.target.checked })} /> Add new people every day (keep ticked)</label>
+          <label className="flex items-center gap-2 text-sm mt-1"><input type="checkbox" checked={cfg.renewal_enabled} onChange={(e) => setCfg({ ...cfg, renewal_enabled: e.target.checked })} /> Renewals for paid customers, from May {cfg.renewal_start_tax_year}</label>
+          <p className="text-xs text-muted mt-1">The reminder campaigns start and run by themselves. If one is paused (by you, or by the bounce brake), it says so here in red.</p>
         </div>
         <div>
           <div className="label" id="rcap">Emails per day, per reminder</div>
           <input aria-labelledby="rcap" type="number" min={1} className="input h-9 !w-32" value={cfg.daily_cap} onChange={(e) => setCfg({ ...cfg, daily_cap: +e.target.value })} />
         </div>
+        <div>
+          <div className="label" id="rcopy">Send me a copy of every automatic email</div>
+          <input aria-labelledby="rcopy" type="email" className="input h-9" placeholder="you@example.com (empty = no copies)" value={cfg.copy_to} onChange={(e) => setCfg({ ...cfg, copy_to: e.target.value })} />
+          <p className="text-xs text-muted mt-1">Each copy says who it went to. The daily report also lists everyone emailed.</p>
+        </div>
       </div>
 
-      <div className="space-y-3 mb-5">{(["registered", "unpaid"] as Group[]).map((g) => {
+      <div className="space-y-3 mb-5">{GROUPS.map((g) => {
         const c = campaigns[g];
+        const paused = c?.status === "paused";
         return (
-          <div key={g} className="border border-line rounded-lg">
+          <div key={g} className={`border rounded-lg ${paused ? "border-brick" : "border-line"}`}>
             <div className="p-4 flex flex-wrap items-start justify-between gap-3">
               <div>
                 <div className="font-semibold">{TITLES[g].title}</div>
                 <div className="text-sm text-muted">{TITLES[g].who}</div>
-                <div className="text-sm mt-1">{c ? <><Link href={`/campaigns/${c.id}`} className="text-sign font-medium hover:underline">{c.name}</Link> <span className="text-muted">· {STATUS_WORDS[c.status] ?? c.status} · {waiting[g]} waiting</span></> : <span className="text-muted">Not created yet. It appears as a draft after the first run.</span>}</div>
+                <div className="text-sm mt-1">{c
+                  ? <><Link href={`/campaigns/${c.id}`} className="text-sign font-medium hover:underline">{c.name}</Link> <span className={paused ? "text-brick font-medium" : "text-muted"}>· {STATUS_WORDS[c.status] ?? c.status}{paused && c.paused_reason ? ` (${c.paused_reason})` : ""} · {waiting[g]} in the reminders</span></>
+                  : <span className="text-muted">{g === "renewal" ? `Starts by itself on 1 May ${cfg.renewal_start_tax_year}.` : "Created and started by itself at the next daily run."}</span>}</div>
               </div>
               <button className="btn-secondary h-9" onClick={() => setOpen(open === g ? null : g)}>{open === g ? "Hide the emails" : "Edit the emails"}</button>
             </div>
             {open === g && <div className="px-4 pb-4 space-y-4">{cfg.steps[g].map((s, i) => (
               <div key={i} className="border border-line rounded-lg p-4">
-                <div className="flex items-center justify-between mb-2"><div className="font-semibold text-sm">{i === 0 ? "First reminder (the day after they qualify)" : "Second reminder"}</div>
-                  {i > 0 && <label className="text-sm flex items-center gap-2">Send <input type="number" min={1} max={30} className="input !w-16 h-8" value={s.delay_days} onChange={(e) => updStep(g, i, { delay_days: +e.target.value })} /> days after the first</label>}</div>
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-2"><div className="font-semibold text-sm">{LABELS[g][i]}</div>
+                  {g !== "renewal" && i > 0 && <label className="text-sm flex items-center gap-2">{i === 1 ? "Send" : "Every"} <input type="number" min={1} max={90} className="input !w-16 h-8" value={s.delay_days} onChange={(e) => updStep(g, i, { delay_days: +e.target.value })} /> {GAP[i]}</label>}</div>
                 <input className="input mb-2" placeholder="Title (the subject line)" value={s.subject} onChange={(e) => updStep(g, i, { subject: e.target.value })} />
                 <textarea className="textarea" rows={7} value={s.body_md} onChange={(e) => updStep(g, i, { body_md: e.target.value })} />
               </div>))}
-              <p className="text-xs text-muted"><code>{"{{tax_year}}"}</code> becomes the current tax year, for example 2026-27. A line with only a link becomes an orange button. Saving updates the emails for everyone still waiting.</p>
+              <p className="text-xs text-muted"><code>{"{{tax_year}}"}</code> becomes the tax year, for example 2026-27 (for renewals, the new season, for example 2027-28). A line with only a link becomes an orange button. Saving updates the emails for everyone already in the reminders.</p>
             </div>}
           </div>);
       })}</div>
